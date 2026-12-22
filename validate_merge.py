@@ -78,6 +78,15 @@ expected[name]=expected[name].replace(anchor,anchor+b'''            // A suspend
             axs_headsetbridge_cloud_sample(generation, @0);
             if (!axs_headsetbridge_cloud_valid(generation)) return;
 ''')
+watch=(r/'watch-patches.json').read_bytes()
+assert sha(watch)=='e07a9d9009084b034edb98916d664d03d15ba18fdfedb5743919ccbe6f851888'
+for name,edits in json.loads(watch).items():
+ text=expected[name].decode()
+ for old,new in edits:
+  assert old and text.count(old)==1
+  text=text.replace(old,new,1)
+ expected[name]=text.encode()
+expected['watch-patches.json']=watch
 # README is integration documentation; no old code/test hash is loosened.
 for name,data in expected.items():
  if name!='README.md':assert (r/name).read_bytes()==data,('Unapproved integration difference',name)

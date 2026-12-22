@@ -1,0 +1,22 @@
+{
+  "Sources/AxsHeadsetBridgeCloudSpringBoard.m": [
+    [
+      "// Main queue only. Notifications can arrive before connectedDevices settles.",
+      "// Short diagnostic window; main queue only. Do not keep the device awake.\nstatic dispatch_source_t AxsHeadsetBridgeCloudWatch;\nstatic NSTimeInterval AxsHeadsetBridgeCloudWatchUntil;\nstatic NSUInteger AxsHeadsetBridgeCloudWatchTicks;\nstatic void axs_headsetbridge_cloud_armWatch(void) {\n    if (![[AxsHeadsetBridgeCloudConfig axs_headsetbridge_cloud_shared] axs_headsetbridge_cloud_isEnabled]) return;\n    AxsHeadsetBridgeCloudWatchUntil = [NSProcessInfo processInfo].systemUptime + 600.0;\n    if (AxsHeadsetBridgeCloudWatch) return;\n    AxsHeadsetBridgeCloudWatch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());\n    if (!AxsHeadsetBridgeCloudWatch) return;\n    AxsHeadsetBridgeCloudWatchTicks = 0;\n    dispatch_source_set_timer(AxsHeadsetBridgeCloudWatch, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), 3 * NSEC_PER_SEC, 300 * NSEC_PER_MSEC);\n    dispatch_source_set_event_handler(AxsHeadsetBridgeCloudWatch, ^{\n        if ([NSProcessInfo processInfo].systemUptime >= AxsHeadsetBridgeCloudWatchUntil ||\n            ![[AxsHeadsetBridgeCloudConfig axs_headsetbridge_cloud_shared] axs_headsetbridge_cloud_isEnabled]) {\n            dispatch_source_cancel(AxsHeadsetBridgeCloudWatch);\n            AxsHeadsetBridgeCloudWatch = NULL;\n            axs_headsetbridge_cloud_log(@\"sb.watch_end\", @{});\n            return;\n        }\n        NSSet *snapshot = axs_headsetbridge_cloud_addresses();\n        BOOL mismatch = snapshot && ![snapshot isEqualToSet:AxsHeadsetBridgeCloudAddresses];\n        if (++AxsHeadsetBridgeCloudWatchTicks % 5 == 1 || mismatch) {\n            axs_headsetbridge_cloud_log(@\"sb.watch_tick\", @{@\"tick\": @(AxsHeadsetBridgeCloudWatchTicks), @\"readable\": @(snapshot != nil), @\"observed\": @(snapshot.count), @\"cached\": @(AxsHeadsetBridgeCloudAddresses.count), @\"mismatch\": @(mismatch)});\n        }\n        if (!mismatch) return;\n        // Confirm a stable difference before touching the normal deduplication path.\n        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{\n            if (![snapshot isEqualToSet:axs_headsetbridge_cloud_addresses()] || [snapshot isEqualToSet:AxsHeadsetBridgeCloudAddresses]) return;\n            axs_headsetbridge_cloud_log(@\"sb.watch_reconcile\", @{@\"audio_count\": @(snapshot.count)});\n            axs_headsetbridge_cloud_connectionsChanged();\n        });\n    });\n    dispatch_resume(AxsHeadsetBridgeCloudWatch);\n    axs_headsetbridge_cloud_log(@\"sb.watch_start\", @{@\"revision\": @3});\n}\n\n// Main queue only. Notifications can arrive before connectedDevices settles."
+    ],
+    [
+      "            axs_headsetbridge_cloud_reconcileEvent(note.name);",
+      "            axs_headsetbridge_cloud_reconcileEvent(note.name);\n            axs_headsetbridge_cloud_armWatch();"
+    ],
+    [
+      "    // No permanent poll timer; baseline and connection notifications only.",
+      "    static int lockToken;\n    uint32_t lockResult = notify_register_dispatch(\"com.apple.springboard.lockstate\", &lockToken, dispatch_get_main_queue(), ^(int token) {\n        uint64_t state = 0;\n        uint32_t result = notify_get_state(token, &state);\n        axs_headsetbridge_cloud_log(@\"sb.lock_event\", @{@\"raw_state\": @(state), @\"result\": @(result)});\n        axs_headsetbridge_cloud_armWatch();\n    });\n    axs_headsetbridge_cloud_log(@\"sb.watch_registration\", @{@\"result\": @(lockResult)});\n    axs_headsetbridge_cloud_armWatch();"
+    ]
+  ],
+  "collect-logs.sh": [
+    [
+      "COUNT=0",
+      "date -u +%Y-%m-%dT%H:%M:%SZ > \"$DEST/export-utc.txt\"\nCOUNT=0"
+    ]
+  ]
+}
