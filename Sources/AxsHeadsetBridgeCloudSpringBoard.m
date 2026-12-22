@@ -54,7 +54,7 @@ static void axs_headsetbridge_cloud_preflight(NSUInteger generation, NSString *s
 static NSArray *axs_headsetbridge_cloud_audioDevices(void) {
     id manager = axs_headsetbridge_cloud_callObject(objc_getClass("BluetoothManager"), @"sharedInstance");
     id devices = axs_headsetbridge_cloud_callObject(manager, @"connectedDevices");
-    if (![devices isKindOfClass:[NSArray class]]) return @[];
+    if (![devices isKindOfClass:[NSArray class]]) return nil;
     NSMutableArray *audio = [NSMutableArray array];
     for (id device in devices) {
         BOOL isAudio = NO;
@@ -75,10 +75,13 @@ static NSArray *axs_headsetbridge_cloud_audioDevices(void) {
 
 static NSSet *axs_headsetbridge_cloud_addresses(void) {
     NSMutableSet *set = [NSMutableSet set];
-    for (id device in axs_headsetbridge_cloud_audioDevices()) {
+    NSArray *devices = axs_headsetbridge_cloud_audioDevices();
+    if (!devices) return nil;
+    for (id device in devices) {
         id address = axs_headsetbridge_cloud_callObject(device, @"address");
         // Address is used only in memory for deduplication, never written to logs.
-        if ([address isKindOfClass:[NSString class]] && [address length]) [set addObject:address];
+        if (![address isKindOfClass:[NSString class]] || ![address length]) return nil;
+        [set addObject:[address copy]];
     }
     return set;
 }
@@ -130,7 +133,7 @@ static void axs_headsetbridge_cloud_begin(void) {
     AxsHeadsetBridgeCloudBusy = YES;
     AxsHeadsetBridgeCloudMusicPID = 0;
     AxsHeadsetBridgeCloudChallengePending = NO;
-    AxsHeadsetBridgeCloudSessionAddresses = [axs_headsetbridge_cloud_addresses() copy];
+    AxsHeadsetBridgeCloudSessionAddresses = [AxsHeadsetBridgeCloudAddresses copy];
     NSUInteger generation = ++AxsHeadsetBridgeCloudGeneration;
     uint32_t nonce = arc4random_uniform(UINT32_MAX - 1) + 1;
     uint32_t expires = (uint32_t)([NSProcessInfo processInfo].systemUptime + 23.0);
@@ -176,6 +179,8 @@ static void axs_headsetbridge_cloud_begin(void) {
 
 static void axs_headsetbridge_cloud_connectionsChanged(void) {
     NSSet *current = axs_headsetbridge_cloud_addresses();
+    // An unavailable snapshot is not evidence of a disconnect.
+    if (!current) { axs_headsetbridge_cloud_log(@"sb.snapshot_unavailable", @{}); return; }
     uint64_t epoch = axs_headsetbridge_configurationEpoch();
     if (AxsHeadsetBridgeCloudObservedEpoch != epoch) {
         if (AxsHeadsetBridgeCloudBusy && !axs_headsetbridge_bindingValid(@"cloud", AxsHeadsetBridgeCloudLeaseState)) {
@@ -209,6 +214,20 @@ static void axs_headsetbridge_cloud_connectionsChanged(void) {
         axs_headsetbridge_cloud_log(@"sb.session_cancelled", @{@"reason": @"audio_device_set_changed"});
     }
     if (added.count > 0) axs_headsetbridge_cloud_begin();
+}
+
+// Main queue only. Notifications can arrive before connectedDevices settles.
+static void axs_headsetbridge_cloud_reconcileEvent(NSString *event) {
+    static NSUInteger ticket;
+    NSUInteger observed = ++ticket;
+    axs_headsetbridge_cloud_connectionsChanged();
+    axs_headsetbridge_cloud_log(@"sb.reconnect_event", @{@"notification": event, @"ticket": @(observed), @"audio_count": @(AxsHeadsetBridgeCloudAddresses.count)});
+    for (NSNumber *ms in @[@150, @600, @1800, @3500]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(ms.longLongValue * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            if (observed != ticket) return;
+            axs_headsetbridge_cloud_connectionsChanged();
+        });
+    }
 }
 
 void axs_headsetbridge_cloud_startSpringBoard(void) {
@@ -271,13 +290,12 @@ void axs_headsetbridge_cloud_startSpringBoard(void) {
     }];
     for (NSString *name in @[@"BluetoothDeviceConnectSuccessNotification", @"BluetoothDeviceDisconnectSuccessNotification"]) {
         [center addObserverForName:name object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
-            (void)note;
-            axs_headsetbridge_cloud_connectionsChanged();
+            axs_headsetbridge_cloud_reconcileEvent(note.name);
         }];
     }
     [center addObserverForName:AVAudioSessionRouteChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
         axs_headsetbridge_cloud_log(@"sb.local_route_changed", @{@"reason": note.userInfo[AVAudioSessionRouteChangeReasonKey] ?: @0, @"note": @"SpringBoard route is not proof of music app output"});
-        axs_headsetbridge_cloud_connectionsChanged();
+        axs_headsetbridge_cloud_reconcileEvent(note.name);
     }];
     // No permanent poll timer; baseline and connection notifications only.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{

@@ -57,6 +57,18 @@ for name,changes in patches.items():
   assert old and text.count(old)==1,('Patch anchor must be unique',name)
   text=text.replace(old,new,1)
  expected[name]=text.encode()
+# Exact post-merge changes for the two SpringBoard observers only.
+changeset=(r/'reconnect-patches.json').read_bytes()
+assert sha(changeset)=='bfe128dd89f2674a1a05f0f04047f5540cb6ee7d64ee0534f561e946bacc05c5'
+changes=json.loads(changeset)
+assert set(changes)=={'Sources/AxsHeadsetBridge'+e+'SpringBoard.m' for e in ('Cloud','Kuwo')}
+for name,edits in changes.items():
+ text=expected[name].decode()
+ for old,new in edits:
+  assert old and text.count(old)==1,(name,old)
+  text=text.replace(old,new,1)
+ expected[name]=text.encode()
+expected['reconnect-patches.json']=changeset
 # README is integration documentation; no old code/test hash is loosened.
 for name,data in expected.items():
  if name!='README.md':assert (r/name).read_bytes()==data,('Unapproved integration difference',name)
@@ -109,5 +121,5 @@ if '--quick' not in sys.argv:
    dest=Path(tmp)/label;z.extractall(dest)
    subprocess.run([sys.executable,'-B',str(dest/validator)],check=True)
  print('PASS both archived input projects: complete original validator suites passed.')
-print('PASS current integration: original Cloud/Card/UI/shared Gate preserved; frozen Kuwo mapping + exact log-path fixes; five approved wiring files; archived legacy duplicates removed.')
+print('PASS current integration: reconnect observer patches verified; original playback/Card/UI/shared Gate preserved; frozen Kuwo mapping + exact log-path fixes; five approved wiring files; archived legacy duplicates removed.')
 print('NOT TESTED Apple SDK/Theos compile/link, install, shared-config behavior on device, audible playback or cold-start recovery.')

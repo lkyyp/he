@@ -1,0 +1,70 @@
+{
+  "Sources/AxsHeadsetBridgeCloudSpringBoard.m": [
+    [
+      "if (![devices isKindOfClass:[NSArray class]]) return @[];",
+      "if (![devices isKindOfClass:[NSArray class]]) return nil;"
+    ],
+    [
+      "for (id device in axs_headsetbridge_cloud_audioDevices()) {",
+      "NSArray *devices = axs_headsetbridge_cloud_audioDevices();\n    if (!devices) return nil;\n    for (id device in devices) {"
+    ],
+    [
+      "if ([address isKindOfClass:[NSString class]] && [address length]) [set addObject:address];",
+      "if (![address isKindOfClass:[NSString class]] || ![address length]) return nil;\n        [set addObject:[address copy]];"
+    ],
+    [
+      "AxsHeadsetBridgeCloudSessionAddresses = [axs_headsetbridge_cloud_addresses() copy];",
+      "AxsHeadsetBridgeCloudSessionAddresses = [AxsHeadsetBridgeCloudAddresses copy];"
+    ],
+    [
+      "NSSet *current = axs_headsetbridge_cloud_addresses();",
+      "NSSet *current = axs_headsetbridge_cloud_addresses();\n    // An unavailable snapshot is not evidence of a disconnect.\n    if (!current) { axs_headsetbridge_cloud_log(@\"sb.snapshot_unavailable\", @{}); return; }"
+    ],
+    [
+      "void axs_headsetbridge_cloud_startSpringBoard(void) {",
+      "// Main queue only. Notifications can arrive before connectedDevices settles.\nstatic void axs_headsetbridge_cloud_reconcileEvent(NSString *event) {\n    static NSUInteger ticket;\n    NSUInteger observed = ++ticket;\n    axs_headsetbridge_cloud_connectionsChanged();\n    axs_headsetbridge_cloud_log(@\"sb.reconnect_event\", @{@\"notification\": event, @\"ticket\": @(observed), @\"audio_count\": @(AxsHeadsetBridgeCloudAddresses.count)});\n    for (NSNumber *ms in @[@150, @600, @1800, @3500]) {\n        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(ms.longLongValue * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{\n            if (observed != ticket) return;\n            axs_headsetbridge_cloud_connectionsChanged();\n        });\n    }\n}\n\nvoid axs_headsetbridge_cloud_startSpringBoard(void) {"
+    ],
+    [
+      "            (void)note;\n            axs_headsetbridge_cloud_connectionsChanged();",
+      "            axs_headsetbridge_cloud_reconcileEvent(note.name);"
+    ],
+    [
+      "        axs_headsetbridge_cloud_connectionsChanged();\n    }];",
+      "        axs_headsetbridge_cloud_reconcileEvent(note.name);\n    }];"
+    ]
+  ],
+  "Sources/AxsHeadsetBridgeKuwoSpringBoard.m": [
+    [
+      "if (![devices isKindOfClass:[NSArray class]]) return @[];",
+      "if (![devices isKindOfClass:[NSArray class]]) return nil;"
+    ],
+    [
+      "for (id device in axs_headsetbridge_kuwo_audioDevices()) {",
+      "NSArray *devices = axs_headsetbridge_kuwo_audioDevices();\n    if (!devices) return nil;\n    for (id device in devices) {"
+    ],
+    [
+      "if ([address isKindOfClass:[NSString class]] && [address length]) [set addObject:address];",
+      "if (![address isKindOfClass:[NSString class]] || ![address length]) return nil;\n        [set addObject:[address copy]];"
+    ],
+    [
+      "AxsHeadsetBridgeKuwoSessionAddresses = [axs_headsetbridge_kuwo_addresses() copy];",
+      "AxsHeadsetBridgeKuwoSessionAddresses = [AxsHeadsetBridgeKuwoAddresses copy];"
+    ],
+    [
+      "NSSet *current = axs_headsetbridge_kuwo_addresses();",
+      "NSSet *current = axs_headsetbridge_kuwo_addresses();\n    // An unavailable snapshot is not evidence of a disconnect.\n    if (!current) { axs_headsetbridge_kuwo_log(@\"sb.snapshot_unavailable\", @{}); return; }"
+    ],
+    [
+      "void axs_headsetbridge_kuwo_startSpringBoard(void) {",
+      "// Main queue only. Notifications can arrive before connectedDevices settles.\nstatic void axs_headsetbridge_kuwo_reconcileEvent(NSString *event) {\n    static NSUInteger ticket;\n    NSUInteger observed = ++ticket;\n    axs_headsetbridge_kuwo_connectionsChanged();\n    axs_headsetbridge_kuwo_log(@\"sb.reconnect_event\", @{@\"notification\": event, @\"ticket\": @(observed), @\"audio_count\": @(AxsHeadsetBridgeKuwoAddresses.count)});\n    for (NSNumber *ms in @[@150, @600, @1800, @3500]) {\n        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(ms.longLongValue * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{\n            if (observed != ticket) return;\n            axs_headsetbridge_kuwo_connectionsChanged();\n        });\n    }\n}\n\nvoid axs_headsetbridge_kuwo_startSpringBoard(void) {"
+    ],
+    [
+      "            (void)note;\n            axs_headsetbridge_kuwo_connectionsChanged();",
+      "            axs_headsetbridge_kuwo_reconcileEvent(note.name);"
+    ],
+    [
+      "        axs_headsetbridge_kuwo_connectionsChanged();\n    }];",
+      "        axs_headsetbridge_kuwo_reconcileEvent(note.name);\n    }];"
+    ]
+  ]
+}

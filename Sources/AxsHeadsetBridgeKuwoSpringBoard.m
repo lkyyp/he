@@ -68,7 +68,7 @@ static void axs_headsetbridge_kuwo_preflight(NSUInteger generation, NSString *st
 static NSArray *axs_headsetbridge_kuwo_audioDevices(void) {
     id manager = axs_headsetbridge_kuwo_callObject(objc_getClass("BluetoothManager"), @"sharedInstance");
     id devices = axs_headsetbridge_kuwo_callObject(manager, @"connectedDevices");
-    if (![devices isKindOfClass:[NSArray class]]) return @[];
+    if (![devices isKindOfClass:[NSArray class]]) return nil;
     NSMutableArray *audio = [NSMutableArray array];
     for (id device in devices) {
         BOOL isAudio = NO;
@@ -89,10 +89,13 @@ static NSArray *axs_headsetbridge_kuwo_audioDevices(void) {
 
 static NSSet *axs_headsetbridge_kuwo_addresses(void) {
     NSMutableSet *set = [NSMutableSet set];
-    for (id device in axs_headsetbridge_kuwo_audioDevices()) {
+    NSArray *devices = axs_headsetbridge_kuwo_audioDevices();
+    if (!devices) return nil;
+    for (id device in devices) {
         id address = axs_headsetbridge_kuwo_callObject(device, @"address");
         // Address is used only in memory for deduplication, never written to logs.
-        if ([address isKindOfClass:[NSString class]] && [address length]) [set addObject:address];
+        if (![address isKindOfClass:[NSString class]] || ![address length]) return nil;
+        [set addObject:[address copy]];
     }
     return set;
 }
@@ -144,7 +147,7 @@ static void axs_headsetbridge_kuwo_begin(void) {
     AxsHeadsetBridgeKuwoBusy = YES;
     AxsHeadsetBridgeKuwoMusicPID = 0;
     AxsHeadsetBridgeKuwoChallengePending = NO;
-    AxsHeadsetBridgeKuwoSessionAddresses = [axs_headsetbridge_kuwo_addresses() copy];
+    AxsHeadsetBridgeKuwoSessionAddresses = [AxsHeadsetBridgeKuwoAddresses copy];
     NSUInteger generation = ++AxsHeadsetBridgeKuwoGeneration;
     uint32_t nonce = arc4random_uniform(UINT32_MAX - 1) + 1;
     uint32_t expires = (uint32_t)([NSProcessInfo processInfo].systemUptime + 23.0);
@@ -206,6 +209,8 @@ static void axs_headsetbridge_kuwo_begin(void) {
 
 static void axs_headsetbridge_kuwo_connectionsChanged(void) {
     NSSet *current = axs_headsetbridge_kuwo_addresses();
+    // An unavailable snapshot is not evidence of a disconnect.
+    if (!current) { axs_headsetbridge_kuwo_log(@"sb.snapshot_unavailable", @{}); return; }
     uint64_t epoch = axs_headsetbridge_configurationEpoch();
     if (AxsHeadsetBridgeKuwoObservedEpoch != epoch) {
         if (AxsHeadsetBridgeKuwoBusy && !axs_headsetbridge_bindingValid(@"kuwo", AxsHeadsetBridgeKuwoLeaseState)) {
@@ -239,6 +244,20 @@ static void axs_headsetbridge_kuwo_connectionsChanged(void) {
         axs_headsetbridge_kuwo_log(@"sb.session_cancelled", @{@"reason": @"audio_device_set_changed"});
     }
     if (added.count > 0) axs_headsetbridge_kuwo_begin();
+}
+
+// Main queue only. Notifications can arrive before connectedDevices settles.
+static void axs_headsetbridge_kuwo_reconcileEvent(NSString *event) {
+    static NSUInteger ticket;
+    NSUInteger observed = ++ticket;
+    axs_headsetbridge_kuwo_connectionsChanged();
+    axs_headsetbridge_kuwo_log(@"sb.reconnect_event", @{@"notification": event, @"ticket": @(observed), @"audio_count": @(AxsHeadsetBridgeKuwoAddresses.count)});
+    for (NSNumber *ms in @[@150, @600, @1800, @3500]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(ms.longLongValue * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            if (observed != ticket) return;
+            axs_headsetbridge_kuwo_connectionsChanged();
+        });
+    }
 }
 
 void axs_headsetbridge_kuwo_startSpringBoard(void) {
@@ -301,13 +320,12 @@ void axs_headsetbridge_kuwo_startSpringBoard(void) {
     }];
     for (NSString *name in @[@"BluetoothDeviceConnectSuccessNotification", @"BluetoothDeviceDisconnectSuccessNotification"]) {
         [center addObserverForName:name object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
-            (void)note;
-            axs_headsetbridge_kuwo_connectionsChanged();
+            axs_headsetbridge_kuwo_reconcileEvent(note.name);
         }];
     }
     [center addObserverForName:AVAudioSessionRouteChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
         axs_headsetbridge_kuwo_log(@"sb.local_route_changed", @{@"reason": note.userInfo[AVAudioSessionRouteChangeReasonKey] ?: @0, @"note": @"SpringBoard route is not proof of music app output"});
-        axs_headsetbridge_kuwo_connectionsChanged();
+        axs_headsetbridge_kuwo_reconcileEvent(note.name);
     }];
     // Runtime metadata only. No new resume/open/assertion method is invoked.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
