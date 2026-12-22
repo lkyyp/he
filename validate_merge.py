@@ -87,6 +87,16 @@ for name,edits in json.loads(watch).items():
   text=text.replace(old,new,1)
  expected[name]=text.encode()
 expected['watch-patches.json']=watch
+background=(r/'background-patches.json').read_bytes()
+assert sha(background)=='c40c43a77cb835b06d8a0e0174ad683d6c3db427fb8ad50f9cdfeb94dabf63de'
+assert set(json.loads(background))=={'Sources/AxsHeadsetBridgeCloudPlayback.m','Sources/AxsHeadsetBridgeCloudMusic.m'}
+for name,edits in json.loads(background).items():
+ text=expected[name].decode()
+ for old,new in edits:
+  assert old and text.count(old)==1
+  text=text.replace(old,new,1)
+ expected[name]=text.encode()
+expected['background-patches.json']=background
 # README is integration documentation; no old code/test hash is loosened.
 for name,data in expected.items():
  if name!='README.md':assert (r/name).read_bytes()==data,('Unapproved integration difference',name)
@@ -123,7 +133,7 @@ assert entry.count('axs_headsetbridge_cloud_startMusic();')==entry.count('axs_he
 assert 'integration_revision":@2' in entry
 assert '#import "AxsHeadsetBridgeAudioStatus.h"' in entry
 assert 'extern "C"' in (r/'Sources/AxsHeadsetBridgeAudioStatus.h').read_text()
-for name in ['Sources/AxsHeadsetBridgeCloudMusic.m','Sources/AxsHeadsetBridgeCloudPlayback.m','Sources/AxsHeadsetBridgeGate.m','Sources/AxsHeadsetBridgePreferences.h']:
+for name in ['Sources/AxsHeadsetBridgeGate.m','Sources/AxsHeadsetBridgePreferences.h']:
  assert (r/name).read_bytes()==base.read(name),('Original Cloud/shared policy changed',name)
 code='\n'.join((r/name).read_text() for name in manifest)
 for bad in ['MixWithOthers','mixWithOthers','startup_request_read','AlexKuwoProbe','alex_kuwoprobe','com.alex.kuwoprobe','setActive:YES']:

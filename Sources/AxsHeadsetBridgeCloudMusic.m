@@ -67,6 +67,14 @@ void axs_headsetbridge_cloud_startMusic(void) {
     });
     axs_headsetbridge_cloud_log(@"music.request_observer", @{@"notify_result": @(result)});
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    for (NSString *audioName in @[AVAudioSessionInterruptionNotification, AVAudioSessionRouteChangeNotification, AVAudioSessionMediaServicesWereLostNotification, AVAudioSessionMediaServicesWereResetNotification]) {
+        [center addObserverForName:audioName object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
+            if (![[AxsHeadsetBridgeCloudConfig axs_headsetbridge_cloud_shared] axs_headsetbridge_cloud_isEnabled]) return;
+            AVAudioSession *audio = [AVAudioSession sharedInstance];
+            axs_headsetbridge_cloud_log(@"music.audio_event", @{@"notification": note.name, @"interruption_type": note.userInfo[AVAudioSessionInterruptionTypeKey] ?: @(-1), @"interruption_options": note.userInfo[AVAudioSessionInterruptionOptionKey] ?: @0, @"route_reason": note.userInfo[AVAudioSessionRouteChangeReasonKey] ?: @0, @"category": audio.category ?: @"unknown", @"mode": audio.mode ?: @"unknown", @"sample_rate": @(audio.sampleRate)});
+            axs_headsetbridge_cloud_musicSnapshot(note.name);
+        }];
+    }
     NSArray *names = @[
         UIApplicationDidFinishLaunchingNotification,
         UIApplicationWillEnterForegroundNotification,

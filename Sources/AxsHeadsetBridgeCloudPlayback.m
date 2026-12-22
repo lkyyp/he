@@ -1,6 +1,7 @@
 #import "AxsHeadsetBridgeCloudRuntime.h"
 #import "AxsHeadsetBridgeCloudConfig.h"
 #import <AVFoundation/AVFoundation.h>
+#import <UIKit/UIKit.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <notify.h>
@@ -68,6 +69,47 @@ void axs_headsetbridge_cloud_startPlayback(void) {
     axs_headsetbridge_cloud_log(@"music.playback_module", @{@"lease_registration": @(a), @"request_registration": @(b), @"mode": @"one playCurrentSong attempt per live lease; regular songlist only"});
 }
 
+// Main queue ownership. A connection gets one task, never renewed by probes.
+static UIBackgroundTaskIdentifier AxsHeadsetBridgeCloudTask = UIBackgroundTaskInvalid;
+static uint64_t AxsHeadsetBridgeCloudTaskLease, AxsHeadsetBridgeCloudTaskAttempted;
+static NSUInteger AxsHeadsetBridgeCloudTaskGeneration;
+static void axs_headsetbridge_cloud_endTask(NSUInteger generation, NSString *reason) {
+    if (generation != AxsHeadsetBridgeCloudTaskGeneration || AxsHeadsetBridgeCloudTask == UIBackgroundTaskInvalid) return;
+    UIBackgroundTaskIdentifier task = AxsHeadsetBridgeCloudTask;
+    AxsHeadsetBridgeCloudTask = UIBackgroundTaskInvalid;
+    axs_headsetbridge_cloud_log(@"music.background_end", @{@"session": @((uint32_t)(AxsHeadsetBridgeCloudTaskLease >> 32)), @"reason": reason});
+    [[UIApplication sharedApplication] endBackgroundTask:task];
+}
+static void axs_headsetbridge_cloud_checkTask(NSUInteger generation, NSTimeInterval deadline) {
+    if (generation != AxsHeadsetBridgeCloudTaskGeneration || AxsHeadsetBridgeCloudTask == UIBackgroundTaskInvalid) return;
+    uint64_t lease = 0;
+    if ([NSProcessInfo processInfo].systemUptime >= deadline ||
+        ![[AxsHeadsetBridgeCloudConfig axs_headsetbridge_cloud_shared] axs_headsetbridge_cloud_isEnabled] ||
+        !axs_headsetbridge_cloud_hasBluetooth() ||
+        notify_get_state(AxsHeadsetBridgeCloudLeaseToken, &lease) != NOTIFY_STATUS_OK ||
+        lease != AxsHeadsetBridgeCloudTaskLease ||
+        !axs_headsetbridge_bindingValid(@"cloud", lease) ||
+        (uint32_t)lease <= [NSProcessInfo processInfo].systemUptime) {
+        axs_headsetbridge_cloud_endTask(generation, @"deadline_or_session_invalid");
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        axs_headsetbridge_cloud_checkTask(generation, deadline);
+    });
+}
+static void axs_headsetbridge_cloud_beginTask(uint64_t lease) {
+    if (AxsHeadsetBridgeCloudTaskLease != lease) axs_headsetbridge_cloud_endTask(AxsHeadsetBridgeCloudTaskGeneration, @"new_session");
+    if (AxsHeadsetBridgeCloudTaskAttempted == lease) return;
+    AxsHeadsetBridgeCloudTaskAttempted = lease;
+    AxsHeadsetBridgeCloudTaskLease = lease;
+    NSUInteger generation = ++AxsHeadsetBridgeCloudTaskGeneration;
+    AxsHeadsetBridgeCloudTask = [[UIApplication sharedApplication] beginBackgroundTaskWithName:@"AxsHeadsetBridgeCloudPlayback" expirationHandler:^{
+        dispatch_async(dispatch_get_main_queue(), ^{ axs_headsetbridge_cloud_endTask(generation, @"system_expiration"); });
+    }];
+    axs_headsetbridge_cloud_log(@"music.background_begin", @{@"session": @((uint32_t)(lease >> 32)), @"granted": @(AxsHeadsetBridgeCloudTask != UIBackgroundTaskInvalid), @"revision": @4});
+    axs_headsetbridge_cloud_checkTask(generation, MIN([NSProcessInfo processInfo].systemUptime + 8.0, (NSTimeInterval)(uint32_t)lease));
+}
+
 void axs_headsetbridge_cloud_tryPlayback(uint64_t requestState) {
     uint32_t challenge = (uint32_t)requestState;
     if (![NSThread isMainThread] || AxsHeadsetBridgeCloudInFlight) return;
@@ -117,6 +159,7 @@ void axs_headsetbridge_cloud_tryPlayback(uint64_t requestState) {
         id current = axs_headsetbridge_cloud_getObject(manager, @"currentPlayerController");
         if (current != controller || axs_headsetbridge_cloud_getObject(controller, @"player") != player) return;
         if (axs_headsetbridge_cloud_getBool(controller, @"isPlayingState", &known) || !known) { AxsHeadsetBridgeCloudHandledSession = session; axs_headsetbridge_cloud_consumeLease(lease); return; }
+        axs_headsetbridge_cloud_beginTask(lease);
         if (!axs_headsetbridge_cloud_consumeLease(lease)) {
             axs_headsetbridge_cloud_log(@"music.play_skip", @{@"reason": @"lease_consume_failed"}); return;
         }
