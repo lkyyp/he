@@ -69,6 +69,15 @@ for name,edits in changes.items():
   text=text.replace(old,new,1)
  expected[name]=text.encode()
 expected['reconnect-patches.json']=changeset
+# Cloud only: pin the pre-launch probe on top of the original reconnect patch.
+name='Sources/AxsHeadsetBridgeCloudSpringBoard.m'
+anchor=b'        if ([app respondsToSelector:launch]) {\n'
+assert expected[name].count(anchor)==1
+expected[name]=expected[name].replace(anchor,anchor+b'''            // A suspended app may drain a coalesced notification only during launch.
+            // Publish the current session first; retain later probes for cold starts.
+            axs_headsetbridge_cloud_sample(generation, @0);
+            if (!axs_headsetbridge_cloud_valid(generation)) return;
+''')
 # README is integration documentation; no old code/test hash is loosened.
 for name,data in expected.items():
  if name!='README.md':assert (r/name).read_bytes()==data,('Unapproved integration difference',name)

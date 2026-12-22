@@ -153,6 +153,10 @@ static void axs_headsetbridge_cloud_begin(void) {
         SEL launch = NSSelectorFromString(@"launchApplicationWithIdentifier:suspended:");
         if (!axs_headsetbridge_cloud_valid(generation)) return;
         if ([app respondsToSelector:launch]) {
+            // A suspended app may drain a coalesced notification only during launch.
+            // Publish the current session first; retain later probes for cold starts.
+            axs_headsetbridge_cloud_sample(generation, @0);
+            if (!axs_headsetbridge_cloud_valid(generation)) return;
             @try {
                 BOOL returned = ((BOOL (*)(id, SEL, NSString *, BOOL))objc_msgSend)(app, launch, AxsHeadsetBridgeCloudTarget, YES);
                 axs_headsetbridge_cloud_log(@"sb.launch_request", @{@"generation": @(generation), @"suspended": @YES, @"returned": @(returned), @"note": @"request return is not proof of execution"});
