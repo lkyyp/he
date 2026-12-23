@@ -69,38 +69,20 @@ for name,edits in changes.items():
   text=text.replace(old,new,1)
  expected[name]=text.encode()
 expected['reconnect-patches.json']=changeset
-# Cloud only: pin the pre-launch probe on top of the original reconnect patch.
-name='Sources/AxsHeadsetBridgeCloudSpringBoard.m'
-anchor=b'        if ([app respondsToSelector:launch]) {\n'
-assert expected[name].count(anchor)==1
-expected[name]=expected[name].replace(anchor,anchor+b'''            // A suspended app may drain a coalesced notification only during launch.
-            // Publish the current session first; retain later probes for cold starts.
-            axs_headsetbridge_cloud_sample(generation, @0);
-            if (!axs_headsetbridge_cloud_valid(generation)) return;
-''')
-watch=(r/'watch-patches.json').read_bytes()
-assert sha(watch)=='e07a9d9009084b034edb98916d664d03d15ba18fdfedb5743919ccbe6f851888'
-for name,edits in json.loads(watch).items():
- text=expected[name].decode()
- for old,new in edits:
-  assert old and text.count(old)==1
-  text=text.replace(old,new,1)
- expected[name]=text.encode()
-expected['watch-patches.json']=watch
-background=(r/'background-patches.json').read_bytes()
-assert sha(background)=='c40c43a77cb835b06d8a0e0174ad683d6c3db427fb8ad50f9cdfeb94dabf63de'
-assert set(json.loads(background))=={'Sources/AxsHeadsetBridgeCloudPlayback.m','Sources/AxsHeadsetBridgeCloudMusic.m'}
-for name,edits in json.loads(background).items():
- text=expected[name].decode()
- for old,new in edits:
-  assert old and text.count(old)==1
-  text=text.replace(old,new,1)
- expected[name]=text.encode()
-expected['background-patches.json']=background
+# Pin only the two reviewed playback handoff changes, retaining the archived checks.
+handoff={
+ 'Sources/AxsHeadsetBridgeCloudSpringBoard.m':('6dcc737f876a59b9bc19f02d5dda6f1f4a463fd2549bf454f54fc6fe675a0b10','87693ce170556270295ea2af94072f9af0c832b260969c4ac231627a689f5b98'),
+ 'Sources/AxsHeadsetBridgeCloudPlayback.m':('3b599d861dfd299a680039dcbce934af06991e6410075fe09f1997decab2711e','6d93edc605ad8ff626c5a1e691ec4431ed72e2f612ad5cbe0525345492b65f63'),
+}
+for name,(old_sha,new_sha) in handoff.items():
+ assert sha(expected[name])==old_sha, name
+ data=(r/name).read_bytes()
+ assert sha(data)==new_sha, ("Playback handoff changed",name)
+ expected[name]=data
 # README is integration documentation; no old code/test hash is loosened.
 for name,data in expected.items():
  if name!='README.md':assert (r/name).read_bytes()==data,('Unapproved integration difference',name)
-infra={'merge-baselines.zip','merge-provenance.json','validate_merge.py','test_merge.py','MERGE-REVIEW.md'}
+infra={'merge-baselines.zip','merge-provenance.json','validate_merge.py','test_merge.py','MERGE-REVIEW.md','RECONNECT-REVIEW.md'}
 for directory,dirs,files in os.walk(r,followlinks=False):
  current=Path(directory)
  dirs[:]=[d for d in dirs if d not in {'.git','__pycache__'} and not(current==r and d=='theos-roothide')]
@@ -133,7 +115,7 @@ assert entry.count('axs_headsetbridge_cloud_startMusic();')==entry.count('axs_he
 assert 'integration_revision":@2' in entry
 assert '#import "AxsHeadsetBridgeAudioStatus.h"' in entry
 assert 'extern "C"' in (r/'Sources/AxsHeadsetBridgeAudioStatus.h').read_text()
-for name in ['Sources/AxsHeadsetBridgeGate.m','Sources/AxsHeadsetBridgePreferences.h']:
+for name in ['Sources/AxsHeadsetBridgeCloudMusic.m','Sources/AxsHeadsetBridgeGate.m','Sources/AxsHeadsetBridgePreferences.h']:
  assert (r/name).read_bytes()==base.read(name),('Original Cloud/shared policy changed',name)
 code='\n'.join((r/name).read_text() for name in manifest)
 for bad in ['MixWithOthers','mixWithOthers','startup_request_read','AlexKuwoProbe','alex_kuwoprobe','com.alex.kuwoprobe','setActive:YES']:
@@ -149,5 +131,5 @@ if '--quick' not in sys.argv:
    dest=Path(tmp)/label;z.extractall(dest)
    subprocess.run([sys.executable,'-B',str(dest/validator)],check=True)
  print('PASS both archived input projects: complete original validator suites passed.')
-print('PASS current integration: reconnect observer patches verified; original playback/Card/UI/shared Gate preserved; frozen Kuwo mapping + exact log-path fixes; five approved wiring files; archived legacy duplicates removed.')
+print('PASS current integration: reconnect observer patches verified; Cloud handoff verified; original Card/UI/shared Gate preserved; frozen Kuwo mapping + exact log-path fixes; five approved wiring files; archived legacy duplicates removed.')
 print('NOT TESTED Apple SDK/Theos compile/link, install, shared-config behavior on device, audible playback or cold-start recovery.')

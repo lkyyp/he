@@ -153,8 +153,7 @@ static void axs_headsetbridge_cloud_begin(void) {
         SEL launch = NSSelectorFromString(@"launchApplicationWithIdentifier:suspended:");
         if (!axs_headsetbridge_cloud_valid(generation)) return;
         if ([app respondsToSelector:launch]) {
-            // A suspended app may drain a coalesced notification only during launch.
-            // Publish the current session first; retain later probes for cold starts.
+            // Queue this connection's request before the suspended app has its wake window.
             axs_headsetbridge_cloud_sample(generation, @0);
             if (!axs_headsetbridge_cloud_valid(generation)) return;
             @try {
@@ -218,43 +217,6 @@ static void axs_headsetbridge_cloud_connectionsChanged(void) {
         axs_headsetbridge_cloud_log(@"sb.session_cancelled", @{@"reason": @"audio_device_set_changed"});
     }
     if (added.count > 0) axs_headsetbridge_cloud_begin();
-}
-
-// Short diagnostic window; main queue only. Do not keep the device awake.
-static dispatch_source_t AxsHeadsetBridgeCloudWatch;
-static NSTimeInterval AxsHeadsetBridgeCloudWatchUntil;
-static NSUInteger AxsHeadsetBridgeCloudWatchTicks;
-static void axs_headsetbridge_cloud_armWatch(void) {
-    if (![[AxsHeadsetBridgeCloudConfig axs_headsetbridge_cloud_shared] axs_headsetbridge_cloud_isEnabled]) return;
-    AxsHeadsetBridgeCloudWatchUntil = [NSProcessInfo processInfo].systemUptime + 600.0;
-    if (AxsHeadsetBridgeCloudWatch) return;
-    AxsHeadsetBridgeCloudWatch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-    if (!AxsHeadsetBridgeCloudWatch) return;
-    AxsHeadsetBridgeCloudWatchTicks = 0;
-    dispatch_source_set_timer(AxsHeadsetBridgeCloudWatch, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), 3 * NSEC_PER_SEC, 300 * NSEC_PER_MSEC);
-    dispatch_source_set_event_handler(AxsHeadsetBridgeCloudWatch, ^{
-        if ([NSProcessInfo processInfo].systemUptime >= AxsHeadsetBridgeCloudWatchUntil ||
-            ![[AxsHeadsetBridgeCloudConfig axs_headsetbridge_cloud_shared] axs_headsetbridge_cloud_isEnabled]) {
-            dispatch_source_cancel(AxsHeadsetBridgeCloudWatch);
-            AxsHeadsetBridgeCloudWatch = NULL;
-            axs_headsetbridge_cloud_log(@"sb.watch_end", @{});
-            return;
-        }
-        NSSet *snapshot = axs_headsetbridge_cloud_addresses();
-        BOOL mismatch = snapshot && ![snapshot isEqualToSet:AxsHeadsetBridgeCloudAddresses];
-        if (++AxsHeadsetBridgeCloudWatchTicks % 5 == 1 || mismatch) {
-            axs_headsetbridge_cloud_log(@"sb.watch_tick", @{@"tick": @(AxsHeadsetBridgeCloudWatchTicks), @"readable": @(snapshot != nil), @"observed": @(snapshot.count), @"cached": @(AxsHeadsetBridgeCloudAddresses.count), @"mismatch": @(mismatch)});
-        }
-        if (!mismatch) return;
-        // Confirm a stable difference before touching the normal deduplication path.
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            if (![snapshot isEqualToSet:axs_headsetbridge_cloud_addresses()] || [snapshot isEqualToSet:AxsHeadsetBridgeCloudAddresses]) return;
-            axs_headsetbridge_cloud_log(@"sb.watch_reconcile", @{@"audio_count": @(snapshot.count)});
-            axs_headsetbridge_cloud_connectionsChanged();
-        });
-    });
-    dispatch_resume(AxsHeadsetBridgeCloudWatch);
-    axs_headsetbridge_cloud_log(@"sb.watch_start", @{@"revision": @3});
 }
 
 // Main queue only. Notifications can arrive before connectedDevices settles.
@@ -332,22 +294,13 @@ void axs_headsetbridge_cloud_startSpringBoard(void) {
     for (NSString *name in @[@"BluetoothDeviceConnectSuccessNotification", @"BluetoothDeviceDisconnectSuccessNotification"]) {
         [center addObserverForName:name object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
             axs_headsetbridge_cloud_reconcileEvent(note.name);
-            axs_headsetbridge_cloud_armWatch();
         }];
     }
     [center addObserverForName:AVAudioSessionRouteChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
         axs_headsetbridge_cloud_log(@"sb.local_route_changed", @{@"reason": note.userInfo[AVAudioSessionRouteChangeReasonKey] ?: @0, @"note": @"SpringBoard route is not proof of music app output"});
         axs_headsetbridge_cloud_reconcileEvent(note.name);
     }];
-    static int lockToken;
-    uint32_t lockResult = notify_register_dispatch("com.apple.springboard.lockstate", &lockToken, dispatch_get_main_queue(), ^(int token) {
-        uint64_t state = 0;
-        uint32_t result = notify_get_state(token, &state);
-        axs_headsetbridge_cloud_log(@"sb.lock_event", @{@"raw_state": @(state), @"result": @(result)});
-        axs_headsetbridge_cloud_armWatch();
-    });
-    axs_headsetbridge_cloud_log(@"sb.watch_registration", @{@"result": @(lockResult)});
-    axs_headsetbridge_cloud_armWatch();
+    // No permanent poll timer; baseline and connection notifications only.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         axs_headsetbridge_cloud_connectionsChanged();
     });

@@ -69,45 +69,42 @@ void axs_headsetbridge_cloud_startPlayback(void) {
     axs_headsetbridge_cloud_log(@"music.playback_module", @{@"lease_registration": @(a), @"request_registration": @(b), @"mode": @"one playCurrentSong attempt per live lease; regular songlist only"});
 }
 
-// Main queue ownership. A connection gets one task, never renewed by probes.
-static UIBackgroundTaskIdentifier AxsHeadsetBridgeCloudTask = UIBackgroundTaskInvalid;
-static uint64_t AxsHeadsetBridgeCloudTaskLease, AxsHeadsetBridgeCloudTaskAttempted;
+// A short, standard iOS background task around the single actual Play attempt.
+// No task for probes/rejected requests and no retry after entering the player.
+static UIBackgroundTaskIdentifier AxsHeadsetBridgeCloudTask;
+static BOOL AxsHeadsetBridgeCloudTaskActive;
 static NSUInteger AxsHeadsetBridgeCloudTaskGeneration;
-static void axs_headsetbridge_cloud_endTask(NSUInteger generation, NSString *reason) {
-    if (generation != AxsHeadsetBridgeCloudTaskGeneration || AxsHeadsetBridgeCloudTask == UIBackgroundTaskInvalid) return;
-    UIBackgroundTaskIdentifier task = AxsHeadsetBridgeCloudTask;
-    AxsHeadsetBridgeCloudTask = UIBackgroundTaskInvalid;
-    axs_headsetbridge_cloud_log(@"music.background_end", @{@"session": @((uint32_t)(AxsHeadsetBridgeCloudTaskLease >> 32)), @"reason": reason});
+static void axs_headsetbridge_cloud_endPlayWindow(NSUInteger generation, NSString *reason) {
+    if (generation!=AxsHeadsetBridgeCloudTaskGeneration || !AxsHeadsetBridgeCloudTaskActive) return;
+    UIBackgroundTaskIdentifier task=AxsHeadsetBridgeCloudTask;
+    AxsHeadsetBridgeCloudTaskActive=NO;
     [[UIApplication sharedApplication] endBackgroundTask:task];
+    axs_headsetbridge_cloud_log(@"music.play_window_end",@{@"reason":reason});
 }
-static void axs_headsetbridge_cloud_checkTask(NSUInteger generation, NSTimeInterval deadline) {
-    if (generation != AxsHeadsetBridgeCloudTaskGeneration || AxsHeadsetBridgeCloudTask == UIBackgroundTaskInvalid) return;
-    uint64_t lease = 0;
-    if ([NSProcessInfo processInfo].systemUptime >= deadline ||
-        ![[AxsHeadsetBridgeCloudConfig axs_headsetbridge_cloud_shared] axs_headsetbridge_cloud_isEnabled] ||
-        !axs_headsetbridge_cloud_hasBluetooth() ||
-        notify_get_state(AxsHeadsetBridgeCloudLeaseToken, &lease) != NOTIFY_STATUS_OK ||
-        lease != AxsHeadsetBridgeCloudTaskLease ||
-        !axs_headsetbridge_bindingValid(@"cloud", lease) ||
-        (uint32_t)lease <= [NSProcessInfo processInfo].systemUptime) {
-        axs_headsetbridge_cloud_endTask(generation, @"deadline_or_session_invalid");
-        return;
+static void axs_headsetbridge_cloud_checkPlayWindow(NSUInteger generation, uint64_t lease, NSTimeInterval deadline) {
+    if (generation!=AxsHeadsetBridgeCloudTaskGeneration || !AxsHeadsetBridgeCloudTaskActive) return;
+    if ([NSProcessInfo processInfo].systemUptime>=deadline ||
+        !axs_headsetbridge_bindingValid(@"cloud",lease) || !axs_headsetbridge_cloud_hasBluetooth()) {
+        axs_headsetbridge_cloud_endPlayWindow(generation,@"deadline_or_connection_changed"); return;
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        axs_headsetbridge_cloud_checkTask(generation, deadline);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        axs_headsetbridge_cloud_checkPlayWindow(generation,lease,deadline);
     });
 }
-static void axs_headsetbridge_cloud_beginTask(uint64_t lease) {
-    if (AxsHeadsetBridgeCloudTaskLease != lease) axs_headsetbridge_cloud_endTask(AxsHeadsetBridgeCloudTaskGeneration, @"new_session");
-    if (AxsHeadsetBridgeCloudTaskAttempted == lease) return;
-    AxsHeadsetBridgeCloudTaskAttempted = lease;
-    AxsHeadsetBridgeCloudTaskLease = lease;
-    NSUInteger generation = ++AxsHeadsetBridgeCloudTaskGeneration;
-    AxsHeadsetBridgeCloudTask = [[UIApplication sharedApplication] beginBackgroundTaskWithName:@"AxsHeadsetBridgeCloudPlayback" expirationHandler:^{
-        dispatch_async(dispatch_get_main_queue(), ^{ axs_headsetbridge_cloud_endTask(generation, @"system_expiration"); });
-    }];
-    axs_headsetbridge_cloud_log(@"music.background_begin", @{@"session": @((uint32_t)(lease >> 32)), @"granted": @(AxsHeadsetBridgeCloudTask != UIBackgroundTaskInvalid), @"revision": @4});
-    axs_headsetbridge_cloud_checkTask(generation, MIN([NSProcessInfo processInfo].systemUptime + 8.0, (NSTimeInterval)(uint32_t)lease));
+static NSUInteger axs_headsetbridge_cloud_beginPlayWindow(uint64_t lease) {
+    axs_headsetbridge_cloud_endPlayWindow(AxsHeadsetBridgeCloudTaskGeneration,@"new_connection");
+    NSUInteger generation=++AxsHeadsetBridgeCloudTaskGeneration;
+    @try {
+        AxsHeadsetBridgeCloudTask=[[UIApplication sharedApplication] beginBackgroundTaskWithName:@"AxsHeadsetBridgeCloudPlay" expirationHandler:^{
+            dispatch_async(dispatch_get_main_queue(),^{ axs_headsetbridge_cloud_endPlayWindow(generation,@"system_expiration"); });
+        }];
+        AxsHeadsetBridgeCloudTaskActive=AxsHeadsetBridgeCloudTask!=UIBackgroundTaskInvalid;
+    } @catch (NSException *exception) {
+        axs_headsetbridge_cloud_log(@"music.play_window_exception",@{@"name":exception.name});
+    }
+    axs_headsetbridge_cloud_log(@"music.play_window_begin",@{@"session":@((uint32_t)(lease>>32)),@"granted":@(AxsHeadsetBridgeCloudTaskActive)});
+    axs_headsetbridge_cloud_checkPlayWindow(generation,lease,MIN([NSProcessInfo processInfo].systemUptime+8.0,(NSTimeInterval)(uint32_t)lease));
+    return generation;
 }
 
 void axs_headsetbridge_cloud_tryPlayback(uint64_t requestState) {
@@ -129,6 +126,7 @@ void axs_headsetbridge_cloud_tryPlayback(uint64_t requestState) {
         axs_headsetbridge_cloud_log(@"music.play_skip", @{@"reason": @"unsupported_app_version", @"version": version ?: @"unknown", @"build": build ?: @"unknown"}); return;
     }
     if (!axs_headsetbridge_cloud_hasBluetooth()) { axs_headsetbridge_cloud_log(@"music.play_skip", @{@"reason": @"no_bluetooth_media_route"}); return; }
+    NSUInteger windowGeneration=0;
     @try {
         Class manager = objc_getClass("NMPlayerManager");
         BOOL initializedKnown = NO;
@@ -158,16 +156,30 @@ void axs_headsetbridge_cloud_tryPlayback(uint64_t requestState) {
         if (axs_headsetbridge_cloud_liveLease(requestState) != lease || !axs_headsetbridge_cloud_hasBluetooth()) return;
         id current = axs_headsetbridge_cloud_getObject(manager, @"currentPlayerController");
         if (current != controller || axs_headsetbridge_cloud_getObject(controller, @"player") != player) return;
-        if (axs_headsetbridge_cloud_getBool(controller, @"isPlayingState", &known) || !known) { AxsHeadsetBridgeCloudHandledSession = session; axs_headsetbridge_cloud_consumeLease(lease); return; }
-        axs_headsetbridge_cloud_beginTask(lease);
-        if (!axs_headsetbridge_cloud_consumeLease(lease)) {
-            axs_headsetbridge_cloud_log(@"music.play_skip", @{@"reason": @"lease_consume_failed"}); return;
+        BOOL alreadyPlaying=axs_headsetbridge_cloud_getBool(controller,@"isPlayingState",&known);
+        if (!known) return; // Not ready is not an attempt; a later live probe can recheck.
+        if (alreadyPlaying) { AxsHeadsetBridgeCloudHandledSession=session; axs_headsetbridge_cloud_consumeLease(lease); return; }
+        windowGeneration=axs_headsetbridge_cloud_beginPlayWindow(lease);
+        // A new probe may replace its challenge during preparation. Do not consume
+        // this connection unless the validated call is about to be made.
+        if (axs_headsetbridge_cloud_liveLease(requestState)!=lease || !axs_headsetbridge_cloud_hasBluetooth() ||
+            axs_headsetbridge_cloud_getObject(manager,@"currentPlayerController")!=controller ||
+            axs_headsetbridge_cloud_getObject(controller,@"player")!=player) {
+            axs_headsetbridge_cloud_endPlayWindow(windowGeneration,@"pre_call_changed"); return;
         }
-        axs_headsetbridge_cloud_log(@"music.play_prepared", @{@"session": @(session), @"challenge": @(challenge), @"selector": @"playCurrentSong", @"note": @"Experimental internal call, not evidence of playback success"});
-        uint64_t finalRequest = 0, finalLease = 0;
-        if (notify_get_state(AxsHeadsetBridgeCloudPlaybackRequestToken, &finalRequest) != NOTIFY_STATUS_OK || finalRequest != requestState || notify_get_state(AxsHeadsetBridgeCloudLeaseToken, &finalLease) != NOTIFY_STATUS_OK || finalLease != lease) return;
-        if (!axs_headsetbridge_bindingValid(@"cloud", lease) || !axs_headsetbridge_cloud_hasBluetooth() || (uint32_t)lease <= [NSProcessInfo processInfo].systemUptime) return;
-        AxsHeadsetBridgeCloudHandledSession = session; // Mark BEFORE invoking; no retry after an exception or manual pause.
+        if (!axs_headsetbridge_cloud_consumeLease(lease)) {
+            axs_headsetbridge_cloud_endPlayWindow(windowGeneration,@"consume_failed");
+            axs_headsetbridge_cloud_log(@"music.play_skip",@{@"reason":@"lease_consume_failed"}); return;
+        }
+        AxsHeadsetBridgeCloudHandledSession=session;
+        uint64_t finalLease=0, finalRequest=0;
+        if (notify_get_state(AxsHeadsetBridgeCloudPlaybackRequestToken,&finalRequest)!=NOTIFY_STATUS_OK ||
+            (uint32_t)(finalRequest>>32)!=session || !(uint32_t)finalRequest ||
+            notify_get_state(AxsHeadsetBridgeCloudLeaseToken,&finalLease)!=NOTIFY_STATUS_OK || finalLease!=lease ||
+            !axs_headsetbridge_bindingValid(@"cloud",lease) || !axs_headsetbridge_cloud_hasBluetooth() ||
+            (uint32_t)lease<=[NSProcessInfo processInfo].systemUptime) {
+            axs_headsetbridge_cloud_endPlayWindow(windowGeneration,@"connection_cancelled_before_call"); return;
+        }
         ((void (*)(id, SEL))objc_msgSend)(controller, NSSelectorFromString(@"playCurrentSong"));
         axs_headsetbridge_cloud_log(@"music.play_returned", @{@"session": @(session), @"challenge": @(challenge), @"note": @"Call returned normally; not proof of audio output"});
         for (NSNumber *second in @[@1, @3, @6]) {
@@ -182,8 +194,7 @@ void axs_headsetbridge_cloud_tryPlayback(uint64_t requestState) {
             });
         }
     } @catch (NSException *exception) {
-        axs_headsetbridge_cloud_consumeLease(lease);
-        AxsHeadsetBridgeCloudHandledSession = session;
+        if (windowGeneration) axs_headsetbridge_cloud_endPlayWindow(windowGeneration,@"exception");
         axs_headsetbridge_cloud_log(@"music.play_exception", @{@"name": exception.name, @"session": @(session)});
     }
     } @finally { AxsHeadsetBridgeCloudInFlight = NO; }

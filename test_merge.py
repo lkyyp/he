@@ -38,12 +38,12 @@ def model():
     elif change=='disconnect':route=False;lease=(0,0)
     elif change=='read_failure':read=False
     elif change=='zero_challenge':challenge=0
-    request_ok=bool(challenge) and session==candidate[0] and (engine=='kuwo' or challenge==candidate[1])
+    request_ok=bool(challenge) and session==candidate[0] and (engine=='kuwo' or stage=='after_consume' or challenge==candidate[1])
     valid=read and request_ok and lease==expected_lease and epoch==expected_epoch and enabled and selected==engine and route and now<lease[1]
     if valid:
      if stage=='before_consume':consumed=session
      handled=session;plays+=1
-    expect=change=='none' or (change=='challenge' and engine=='kuwo')
+    expect=change=='none' or (change=='challenge' and (engine=='kuwo' or stage=='after_consume'))
     assert plays==int(expect),(engine,stage,change)
     # Deliver another copy: neither a false result nor an exception refunds consumed.
     if consumed!=session and handled!=session and valid:plays+=1
@@ -51,18 +51,20 @@ def model():
     if stage=='after_consume':assert consumed==candidate[0]
     schedules+=1
  assert schedules==44
- # Existing Cloud keeps its challenge policy; Kuwo accepts only same-session rotations.
+ # Cloud checks the exact challenge before consume and only same-session rotations after it.
  cloud=(r/'Sources/AxsHeadsetBridgeCloudPlayback.m').read_text()
  kuwa=(r/'Sources/AxsHeadsetBridgeKuwoMusic.m').read_text()
  kuwo=(r/'Sources/AxsHeadsetBridgeKuwoPlayback.m').read_text()
- assert 'finalRequest != requestState' in cloud
+ assert 'axs_headsetbridge_cloud_liveLease(requestState)!=lease' in cloud
+ assert '(uint32_t)(finalRequest>>32)!=session' in cloud
+ assert 'systemUptime+8.0' in cloud and 'endBackgroundTask:task' in cloud
  assert 'currentRequest != requestState' not in kuwa
  assert '(uint32_t)(currentRequest >> 32) != (uint32_t)(requestState >> 32)' in kuwa
  assert 'notify_get_state(t, &playbackRequest)' in kuwa
  assert '(uint32_t)(playbackRequest >> 32) != (uint32_t)(requestState >> 32)' in kuwa
  assert 'playbackRequest)' in kuwa[kuwa.index('music.ack_sent'):kuwa.index('NSNotificationCenter *center')]
  assert '(uint32_t)(finalRequest >> 32) != session' in kuwo
- assert 'finalLease != lease' in cloud and 'finalLease != lease' in kuwo
+ assert 'finalLease!=lease' in cloud and 'finalLease != lease' in kuwo
  assert 'consumed == nonce' in cloud and 'consumed == nonce' in kuwo
  assert cloud.count('((void (*)(id, SEL))objc_msgSend)(controller, NSSelectorFromString(@"playCurrentSong"))')==1
  assert kuwo.count('((BOOL (*)(id, SEL))objc_msgSend)(manager, NSSelectorFromString(@"play"))')==1
@@ -72,7 +74,7 @@ def model():
   assert 'ObservedEpoch != epoch' in sb and 'audio_device_set_changed' in sb
  assert 'now + 6.0' in (r/'Sources/AxsHeadsetBridgeKuwoBackground.m').read_text()
  assert 'out[@"audio_status_revision"]=@1;' in (r/'Sources/AxsHeadsetBridgeAudioStatus.m').read_text() or 'row[@"audio_status_revision"]=@1;' in (r/'Sources/AxsHeadsetBridgeAudioStatus.m').read_text()
- print('PASS',cases,'selection/epoch cases +',schedules,'consume/cancel/duplicate schedules; current selectors, one Play, original Cloud vs frozen Kuwo challenge rules, 23s/6s preserved.')
+ print('PASS',cases,'selection/epoch cases +',schedules,'consume/cancel/duplicate schedules; current selectors, one Play, Cloud handoff and unchanged Kuwo challenge rules, 23s/6s preserved.')
  print('Design abstraction only; does not prove concurrent cross-process cancellation or readiness.')
 
 model()

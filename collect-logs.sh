@@ -2,7 +2,6 @@
 set -eu
 DEST="/var/mobile/Media/HeadsetBridge-export-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$DEST"
-date -u +%Y-%m-%dT%H:%M:%SZ > "$DEST/export-utc.txt"
 COUNT=0
 for NAME in HeadsetBridge-springboard.jsonl HeadsetBridge-springboard.jsonl.previous; do
  FILE="/var/mobile/Library/Logs/$NAME"
